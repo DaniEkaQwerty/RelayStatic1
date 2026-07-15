@@ -1,9 +1,12 @@
-// Bucket ID kvdb.io kamu. Idealnya taruh di Environment Variable Vercel bernama
-// KVDB_BUCKET_ID, tapi kalau belum di-set, kode ini otomatis pakai nilai default
-// di bawah supaya tetap jalan.
-const BUCKET_ID = process.env.KVDB_BUCKET_ID || 'EAUt2JLyN2XX2wd6qq3PMT';
-const MESSAGE_KEY = 'latest_message';
-const KVDB_URL = `https://kvdb.io/${BUCKET_ID}/${MESSAGE_KEY}`;
+import { kv } from '@vercel/kv';
+
+const KEY = 'latest_message';
+const hasKV = !!(process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN);
+
+// Fallback in-memory store, dipakai kalau Vercel KV belum disambungkan.
+// Cukup buat testing tampilan; TIDAK reliable untuk pemakaian sungguhan
+// karena serverless function di Vercel tidak selalu mempertahankan memori.
+global.__memoryLatest = global.__memoryLatest || null;
 
 export default async function handler(req, res) {
   if (req.method === 'POST') {
@@ -20,12 +23,10 @@ export default async function handler(req, res) {
     };
 
     try {
-      const kvRes = await fetch(KVDB_URL, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      if (!kvRes.ok) {
-        return res.status(502).json({ error: 'kvdb.io menolak permintaan.', status: kvRes.status });
+      if (hasKV) {
+        await kv.set(KEY, payload);
+      } else {
+        global.__memoryLatest = payload;
       }
       return res.status(200).json({ ok: true, message: payload });
     } catch (err) {
@@ -35,21 +36,8 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     try {
-      const kvRes = await fetch(KVDB_URL);
-      if (kvRes.status === 404) {
-        return res.status(200).json({ message: null });
-      }
-      if (!kvRes.ok) {
-        return res.status(502).json({ error: 'kvdb.io menolak permintaan.', status: kvRes.status });
-      }
-      const raw = await kvRes.text();
-      let parsed = null;
-      try {
-        parsed = JSON.parse(raw);
-      } catch (e) {
-        parsed = { id: 'raw', text: raw, time: Date.now() };
-      }
-      return res.status(200).json({ message: parsed });
+      const payload = hasKV ? await kv.get(KEY) : global.__memoryLatest;
+      return res.status(200).json({ message: payload || null, storage: hasKV ? 'kv' : 'memory-fallback' });
     } catch (err) {
       return res.status(500).json({ error: 'Gagal mengambil pesan.', detail: String(err) });
     }
@@ -57,7 +45,11 @@ export default async function handler(req, res) {
 
   if (req.method === 'DELETE') {
     try {
-      await fetch(KVDB_URL, { method: 'DELETE' });
+      if (hasKV) {
+        await kv.set(KEY, null);
+      } else {
+        global.__memoryLatest = null;
+      }
       return res.status(200).json({ ok: true });
     } catch (err) {
       return res.status(500).json({ error: 'Gagal reset pesan.', detail: String(err) });
